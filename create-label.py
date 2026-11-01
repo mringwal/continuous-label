@@ -225,6 +225,7 @@ def interactive_flow(
             return 0
         elif choice == "4":
             print_pdf(preview_path, height_mm, dry_run)
+            return 0
         elif choice == "5":
             return 0
         else:
