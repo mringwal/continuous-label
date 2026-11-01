@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 
 import argparse
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from prompt_toolkit import prompt
@@ -42,6 +44,10 @@ SIDE_MARGIN_MM = 3.0
 # While in 'line' fit mode, the font is only reduced for too-long lines
 FIT_MODE = "global"
 
+_macos_font_cache: dict[str, tuple[Path, int] | None] = {}
+_macos_font_cache_loaded = False
+MACOS_FONT_CACHE_TTL_SECONDS = 24 * 60 * 60
+
 
 def register_arial() -> str:
     arial_candidates = [
@@ -58,8 +64,91 @@ def register_arial() -> str:
     )
 
 
+def load_macos_font_cache() -> None:
+    """Load valid macOS font name resolutions from the previous invocation."""
+    global _macos_font_cache_loaded
+    if _macos_font_cache_loaded:
+        return
+    _macos_font_cache_loaded = True
+
+    cache_path = Path(tempfile.gettempdir()) / "continuous-label-font-cache.json"
+    try:
+        if time.time() - cache_path.stat().st_mtime > MACOS_FONT_CACHE_TTL_SECONDS:
+            return
+        entries = json.loads(cache_path.read_text()).get("fonts", {})
+    except (OSError, json.JSONDecodeError):
+        return
+
+    if not isinstance(entries, dict):
+        return
+    for name, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        path = Path(entry.get("path", ""))
+        index = entry.get("index")
+        if path.is_file() and isinstance(index, int):
+            _macos_font_cache[name] = (path, index)
+
+
+def save_macos_font_cache() -> None:
+    """Persist successful lookups so later script invocations start quickly."""
+    cache_path = Path(tempfile.gettempdir()) / "continuous-label-font-cache.json"
+    entries = {
+        name: {"path": str(path), "index": index}
+        for name, font in _macos_font_cache.items()
+        if font is not None
+        for path, index in [font]
+    }
+    try:
+        cache_path.write_text(json.dumps({"fonts": entries}))
+    except OSError:
+        pass
+
+
+def find_macos_font(font: str) -> tuple[Path, int] | None:
+    """Find a macOS font family or face and its index in a font collection."""
+    if sys.platform != "darwin":
+        return None
+
+    key = font.casefold()
+    load_macos_font_cache()
+    if key in _macos_font_cache:
+        return _macos_font_cache[key]
+
+    try:
+        result = subprocess.run(
+            ["system_profiler", "SPFontsDataType", "-json"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        installed_fonts = json.loads(result.stdout).get("SPFontsDataType", [])
+    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError):
+        _macos_font_cache[key] = None
+        return None
+
+    family_match: tuple[Path, int] | None = None
+    for font_file in installed_fonts:
+        path = Path(font_file.get("path", ""))
+        if not path.is_file():
+            continue
+        for index, typeface in enumerate(font_file.get("typefaces", [])):
+            names = (typeface.get("fullname", ""), typeface.get("_name", ""))
+            if any(key == name.casefold() for name in names):
+                _macos_font_cache[key] = (path, index)
+                save_macos_font_cache()
+                return path, index
+            if key == typeface.get("family", "").casefold() and family_match is None:
+                family_match = (path, index)
+
+    _macos_font_cache[key] = family_match
+    if family_match is not None:
+        save_macos_font_cache()
+    return family_match
+
+
 def register_font(font: str | None) -> str:
-    """Return a ReportLab font name for a built-in font or a TTF/OTF file."""
+    """Return a ReportLab font name for a built-in, file, or macOS font name."""
     if font is None:
         return register_arial()
     if font == FONT_NAME:
@@ -76,9 +165,17 @@ def register_font(font: str | None) -> str:
     if font in pdfmetrics.standardFonts:
         return font
 
+    macos_font = find_macos_font(font)
+    if macos_font is not None:
+        path, subfont_index = macos_font
+        font_name = "LabelFont"
+        pdfmetrics.registerFont(TTFont(font_name, str(path), subfontIndex=subfont_index))
+        return font_name
+
     raise ValueError(
-        f"Font '{font}' was not found. Provide a path to a .ttf/.otf font file "
-        "or a ReportLab standard font such as Helvetica."
+        f"Font '{font}' was not found. Provide a path to a font file or a "
+        "ReportLab standard font such as Helvetica. On macOS, an installed "
+        "font family or face name can also be used."
     )
 
 
@@ -261,7 +358,10 @@ def main() -> int:
     )
     parser.add_argument(
         "--font",
-        help="Path to a TTF/OTF font file, or a built-in font such as Helvetica",
+        help=(
+            "Path to a font file or a built-in font such as Helvetica; on macOS, "
+            "an installed font family or face name"
+        ),
     )
     parser.add_argument(
         "-n",
