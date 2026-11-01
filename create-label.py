@@ -178,7 +178,8 @@ def prompt_label_text(existing_text: str = "") -> str:
 def interactive_flow(
     dry_run: bool, fit_mode: str, side_margin_mm: float, font: str | None
 ) -> int:
-
+    # Fail before collecting input when the requested font cannot be used.
+    register_font(font)
     text = prompt_label_text()
     if not text:
         print("Error: label text is required.", file=sys.stderr)
