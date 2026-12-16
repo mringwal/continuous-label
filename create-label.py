@@ -21,7 +21,7 @@ from config import LABEL_WIDTH_MM, PRINTER_NAME
 
 # Script goal:
 # - Render text labels as PDFs sized for a continuous 62mm roll.
-# - Preview the result, then optionally save or print it.
+# - Print command-line text immediately, or preview it interactively.
 
 # Usage:
 # - Interactive (no text arg): `python3 label.py`
@@ -185,11 +185,15 @@ def render_pdf(
     fit_mode: str = FIT_MODE,
     side_margin_mm: float = SIDE_MARGIN_MM,
     font: str | None = None,
+    align: str = "center",
 ) -> float:
     width = LABEL_WIDTH_MM * mm
     lines = text.splitlines() or [""]
 
     font_name = register_font(font)
+
+    if align not in {"center", "left"}:
+        raise ValueError("align must be 'center' or 'left'")
 
     if fit_mode not in {"global", "line"}:
         raise ValueError("fit_mode must be 'global' or 'line'")
@@ -220,7 +224,9 @@ def render_pdf(
     for i, (line, font_size) in enumerate(zip(lines, font_sizes)):
         c.setFont(font_name, font_size)
         line_width = pdfmetrics.stringWidth(line, font_name, font_size)
-        x = (side_margin_mm * mm) + max(0, (max_width_pt - line_width) / 2)
+        x = side_margin_mm * mm
+        if align == "center":
+            x += max(0, (max_width_pt - line_width) / 2)
         y = y_start - (i * leading)
         c.drawString(x, y, line)
 
@@ -252,10 +258,7 @@ def print_pdf(path: Path, height_mm: float, dry_run: bool) -> None:
         print("Dry run — lp command would be:\n")
         print(" ".join(lp_cmd))
         return
-    try:
-        subprocess.run(lp_cmd, check=True)
-    except subprocess.CalledProcessError as exc:
-        print(f"Printing failed: {exc}", file=sys.stderr)
+    subprocess.run(lp_cmd, check=True)
 
 def prompt_label_text(existing_text: str = "") -> str:
     bindings = KeyBindings()
@@ -273,7 +276,7 @@ def prompt_label_text(existing_text: str = "") -> str:
 
 
 def interactive_flow(
-    dry_run: bool, fit_mode: str, side_margin_mm: float, font: str | None
+    dry_run: bool, fit_mode: str, side_margin_mm: float, font: str | None, align: str
 ) -> int:
     # Fail before collecting input when the requested font cannot be used.
     register_font(font)
@@ -290,7 +293,7 @@ def interactive_flow(
         ) as tmp:
             preview_path = Path(tmp.name)
 
-        height_mm = render_pdf(text, preview_path, fit_mode, side_margin_mm, font)
+        height_mm = render_pdf(text, preview_path, fit_mode, side_margin_mm, font, align)
         open_pdf(preview_path)
 
         if fit_mode == "global":
@@ -317,7 +320,7 @@ def interactive_flow(
             fit_mode = fit_mode_other
         elif choice == "3":
             output_path = Path("label.pdf").resolve()
-            render_pdf(text, output_path, fit_mode, side_margin_mm, font)
+            render_pdf(text, output_path, fit_mode, side_margin_mm, font, align)
             print(f"Wrote {output_path}")
             return 0
         elif choice == "4":
@@ -331,7 +334,7 @@ def interactive_flow(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Render a label to PDF (interactive when no text is given)."
+        description="Print a label (interactive preview when no text is given)."
     )
     parser.add_argument(
         "text",
@@ -349,6 +352,12 @@ def main() -> int:
         choices=["global", "line"],
         default=FIT_MODE,
         help="Font fit mode when lines exceed label width",
+    )
+    parser.add_argument(
+        "--align",
+        choices=["center", "left"],
+        default="center",
+        help="Text alignment (default: center)",
     )
     parser.add_argument(
         "--margin-mm",
@@ -373,7 +382,7 @@ def main() -> int:
 
     try:
         if not args.text:
-            return interactive_flow(args.dry_run, args.fit, args.margin_mm, args.font)
+            return interactive_flow(args.dry_run, args.fit, args.margin_mm, args.font, args.align)
 
         text = args.text.strip()
         if not text:
@@ -381,11 +390,11 @@ def main() -> int:
             return 1
 
         output_path = Path(args.output).resolve()
-        render_pdf(text, output_path, args.fit, args.margin_mm, args.font)
-    except (FileNotFoundError, ValueError) as exc:
+        height_mm = render_pdf(text, output_path, args.fit, args.margin_mm, args.font, args.align)
+        print_pdf(output_path, height_mm, args.dry_run)
+    except (FileNotFoundError, ValueError, subprocess.CalledProcessError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
-    open_pdf(output_path)
     print(f"Wrote {output_path}")
     return 0
 

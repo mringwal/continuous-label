@@ -6,12 +6,20 @@ As an alternative to vendor-provided UI label editors, this project provides two
 
 The tool `create-label.py` allows to enter a multi-line label and create a preview. If the preview looks good, it can be either saved to a PDF or printed directly. The rendering code automatically reduces the font size until each line fits without clipping. Optionally, each line can be resized individually.
 
+When text is supplied on the command line, the label is saved to `label.pdf` and sent directly to the configured printer without opening Preview. Use `--dry-run` to show the print command without printing, or `--output` to choose a different PDF path.
+
 Use `--font` to choose the label font. It accepts a path to a font file or a built-in ReportLab font name, such as `Helvetica`. On macOS, it also accepts an installed font family or face name, such as `Marker Felt`:
 
 ```sh
 ./create-label.sh --font Helvetica "Shipping label"
 ./create-label.sh --font /path/to/MyFont.ttf "Shipping label"
 ./create-label.sh --font "Marker Felt" "Shipping label"
+```
+
+Text is centered by default. Use `--align left` to align each line with the left margin:
+
+```sh
+./create-label.sh --align left $'First line\nSecond line'
 ```
 
 A saved PDF can be printed with the tool `print-pdf.py` at a later time.
